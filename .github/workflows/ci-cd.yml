@@ -48,3 +48,41 @@ jobs:
         with:
           push: true
           tags: ghcr.io/hugo-pruvost/flask-items-api:latest
+
+  deploy:
+    needs: build-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      RENDER_OWNER_ID: ${{ secrets.RENDER_OWNER_ID }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v4
+
+      - name: Terraform init et validate
+        working-directory: terraform
+        run: |
+          terraform init -input=false
+          terraform validate
+
+      - name: Chercher le service sur Render
+        run: |
+          REPONSE=$(curl -fsS -H "Authorization: Bearer $RENDER_API_KEY" \
+            "https://api.render.com/v1/services?name=flask-items-api&ownerId=$RENDER_OWNER_ID")
+          SERVICE_ID=$(echo "$REPONSE" | jq -r '[.[].service | select(.name == "flask-items-api")][0].id // empty')
+          echo "SERVICE_ID=$SERVICE_ID" >> "$GITHUB_ENV"
+
+      - name: Créer l'application avec Terraform
+        if: env.SERVICE_ID == ''
+        working-directory: terraform
+        run: terraform apply -auto-approve -input=false
+
+      - name: Redéployer la nouvelle image
+        if: env.SERVICE_ID != ''
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $RENDER_API_KEY" \
+            -H "Content-Type: application/json" -d '{}' \
+            "https://api.render.com/v1/services/$SERVICE_ID/deploys"
